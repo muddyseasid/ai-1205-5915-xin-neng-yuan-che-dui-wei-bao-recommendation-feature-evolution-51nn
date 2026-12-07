@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from ev_maint_feats.ev_view_version_db.contracts import ViewVersionBinding
 from ev_maint_feats.fleet_zscore_reducer.contracts import FleetStatsSnapshot, VehicleZScoreProfile
@@ -37,6 +38,21 @@ class VehicleFeatureInput:
 
 
 @dataclass(frozen=True)
+class FallbackFeatureInput:
+    """Input for a vehicle without in-window telemetry (cold-start floor or silent reconnect).
+
+    ``evidence`` carries the M8 classification; the fleet-level Welford baseline and cold-start
+    estimate are shared with every other vehicle in the same cutoff pack so that single-vehicle
+    and fleet-wide assembly use numerically identical fleet priors.
+    """
+
+    evidence: Any  # VehicleEvidence (M8 contract, kept as Any to avoid a hard import cycle at type level)
+    coldstart_estimate: ColdStartEstimate
+    fleet_snapshot: FleetStatsSnapshot
+    view_binding: ViewVersionBinding
+
+
+@dataclass(frozen=True)
 class AssembledFeatureVector:
     """Fixed 12-dimensional recommendation feature vector and maintenance urgency score."""
 
@@ -52,6 +68,10 @@ class AssembledFeatureVector:
     coldstart_fallback_used: bool
     coldstart_tier: str
     vector_digest: str
+    # M8 evidence provenance and dispatcher-facing first-day scheduling advice.
+    evidence_status: str = "telemetry_active"
+    scheduling_recommendation: str = "feature_driven_scheduling"
+    treat_as_new_vehicle: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,3 +85,6 @@ class AssembledFeaturePack:
     vectors: tuple[AssembledFeatureVector, ...]
     batch_size: int
     max_single_batch_diff: float
+    # Evidence-status counts and roster/telemetry mismatches carried through to the API/receipt.
+    evidence_summary: dict = field(default_factory=dict)
+    unregistered_vehicle_ids: tuple[str, ...] = ()

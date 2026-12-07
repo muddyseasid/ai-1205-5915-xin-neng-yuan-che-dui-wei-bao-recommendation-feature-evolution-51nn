@@ -34,6 +34,7 @@ def run_demo_command(db_path: str | None = None) -> dict[str, Any]:
                 "alias_links": telemetry["alias_links"],
                 "work_orders": telemetry["work_orders"],
                 "fleet_profiles": telemetry["fleet_profiles"],
+                "registered_vehicles": telemetry.get("registered_vehicles", []),
             }
         )
 
@@ -56,6 +57,7 @@ def run_demo_command(db_path: str | None = None) -> dict[str, Any]:
                 "alias_links": telemetry["alias_links"],
                 "work_orders": telemetry["work_orders"],
                 "fleet_profiles": telemetry["fleet_profiles"],
+                "registered_vehicles": telemetry.get("registered_vehicles", []),
             }
         )
         v2_coldstart = engine.pack_features(
@@ -66,6 +68,7 @@ def run_demo_command(db_path: str | None = None) -> dict[str, Any]:
                 "alias_links": telemetry["alias_links"],
                 "work_orders": telemetry["work_orders"],
                 "fleet_profiles": telemetry["fleet_profiles"],
+                "registered_vehicles": telemetry.get("registered_vehicles", []),
                 "receipt_export_path": receipt_out,
             }
         )

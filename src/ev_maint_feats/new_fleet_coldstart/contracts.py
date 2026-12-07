@@ -97,3 +97,5 @@ class ColdStartEstimate:
     blended_daily_mileage_km: float
     blended_workorder_rate: float
     cache_hit: bool
+    # Actual prior strength K in force for this estimate (for receipt audit of weight changes).
+    selected_prior_strength: float = 0.0

@@ -10,12 +10,21 @@ core.ev_wal_db
    └── ev_view_version_db (M6)
           ├── soh_schema_adapter (M2) <--- M1
           │      └── fleet_zscore_reducer (M3) <--- M1
-          │             └── new_fleet_coldstart (M4) <--- M6
-          │                    └── service_vector_assembler (M5) <--- M1, M2, M3, M6
-          │                           └── ev_feature_receipt (M7) <--- M4, M6, core
+          │             ├── new_fleet_coldstart (M4) <--- M6
+          │             └── vehicle_evidence_ledger (M8) <--- M2
+          │                    └── service_vector_assembler (M5) <--- M1, M2, M3, M4, M6, M8
+          │                           └── ev_feature_receipt (M7) <--- M4, M6, M8, core
 ```
 
-任何下层模块不得反向导入上层模块，且严禁跨模块直接导入算法实现文件（如 `bms_parser.py`、`soh_adapter.py`、`zscore_welford.py` 等）。
+任何下层模块不得反向导入上层模块，且严禁跨模块直接导入算法实现文件（如 `bms_parser.py`、`soh_adapter.py`、`zscore_welford.py`、`evidence_ledger.py` 等）。
+
+### 1.1 证据分级与冷启保底不变式 (M8)
+
+1. 历史证据仅统计 `event_ts <= cutoff_ts` 的有效遥测；未来事件不计入任何车辆的历史。
+2. 仅 `registered_never_reported`（名册内且截止前零历史遥测）允许冷启保底，`treat_as_new_vehicle=true`。
+3. `reported_then_silent`（截止前曾上报、窗内失联）复用其最后已知遥测，`treat_as_new_vehicle=false`，绝不可按新车重排。
+4. `unregistered_telemetry`（有遥测无名册）隔离不排程，经 `unregistered_vehicle_ids` 回传。
+5. 单车在线查询与全队打包在同一 `cutoff_ts` 复用同一 Welford 快照、冷启估计与视图绑定，紧迫度得分逐位相等（`max_vector_difference == 0.0`）。
 
 ## 2. 视图版本演进与 `config_hash` 同步协议
 
@@ -32,10 +41,11 @@ core.ev_wal_db
 | --- | --- | --- | --- |
 | `GET /healthz` | 无 | `status`, `journal_mode=wal`, `active_view`, `revision`, `config_hash` | - |
 | `GET /routes` | 无 | `routes` 数组 | - |
-| `POST /api/v1/ev/features/pack` | `fleet_id`, `cutoff_ts`, `telemetry_events`, `alias_links`, `work_orders`, `fleet_profiles`, `expected_config_hash` | `normalization`, `view_binding`, `window_guard`, `coldstart`, `feature_pack`, `receipt_ids` | 400 / 409 |
+| `POST /api/v1/ev/features/pack` | `fleet_id`, `cutoff_ts`, `telemetry_events`, `alias_links`, `work_orders`, `fleet_profiles`, `registered_vehicles`, `lookback_seconds`, `expected_config_hash` | `normalization`, `view_binding`, `window_guard`, `evidence_ledger`, `coldstart`, `policy_context`, `feature_pack`, `receipt_ids` | 400 / 409 |
+| `POST /api/v1/ev/features/vehicle` | 同上外加 `vehicle_id`（支持裸 VIN/别名） | `found`, `evidence`, `scheduling_advice`, `urgency_score`, `values`, `policy_context`；未登记上报车 `found=false` | 400 / 409 |
 | `POST /api/v1/ev/view/evolve` | `version_tag`, `scale_mode`, `expected_revision`, `soh_bin_edges` | `action`, `active_binding`, `notified_subscribers`, `coldstart_invalidated_entries` | 400 / 409 |
 | `POST /api/v1/ev/view/rollback` | `target_version_tag`, `expected_revision` | `action`, `active_binding`, `notified_subscribers` | 400 / 409 |
-| `GET /api/v1/ev/receipts/recent` | Query `limit`, `fleet_id` | `count`, `active_config_hash`, `receipts` | - |
+| `GET /api/v1/ev/receipts/recent` | Query `limit`, `fleet_id` | `count`, `active_config_hash`, `receipts`（含 `evidence_status` 与 `payload.policy_context`） | - |
 
 ## 4. CLI 命令行契约
 

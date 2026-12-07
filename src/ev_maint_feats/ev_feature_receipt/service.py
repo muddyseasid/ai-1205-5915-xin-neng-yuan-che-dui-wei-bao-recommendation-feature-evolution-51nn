@@ -73,10 +73,20 @@ class FeatureReceiptService:
         pack: AssembledFeaturePack,
         fleet_snapshot: FleetStatsSnapshot,
         coldstart: ColdStartEstimate,
+        policy_context: dict | None = None,
+        evidence_by_vehicle: dict | None = None,
     ) -> list[ReceiptRecord]:
-        """Persist per-vehicle receipts (or a fleet fallback receipt when empty)."""
+        """Persist per-vehicle receipts (or a fleet fallback receipt when empty).
+
+        ``policy_context`` records the concrete strategy values in force at packing time
+        (lookback window, prior strength K, urgency weights/bias) so that a later change to the
+        lookback window or prior weights can be audited against the values that actually produced
+        each urgency score.
+        """
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         leaked_total = fleet_snapshot.leaked_future_events + fleet_snapshot.leaked_future_workorders
+        policy_context = policy_context or {}
+        evidence_by_vehicle = evidence_by_vehicle or {}
         records: list[ReceiptRecord] = []
 
         if not pack.vectors:
@@ -106,6 +116,7 @@ class FeatureReceiptService:
                         "prior_id": coldstart.selected_prior_id,
                         "shrinkage_alpha": coldstart.shrinkage_alpha,
                         "blended_soh_pct": coldstart.blended_soh_pct,
+                        "policy_context": policy_context,
                     },
                 )
             )
@@ -118,6 +129,7 @@ class FeatureReceiptService:
                     vec.cutoff_ts,
                     vec.vector_digest,
                 )
+                evidence = evidence_by_vehicle.get(vec.canonical_vehicle_id, {})
                 records.append(
                     ReceiptRecord(
                         receipt_id=rcpt_id,
@@ -134,11 +146,17 @@ class FeatureReceiptService:
                         created_at=now_iso,
                         payload={
                             "priority_tier": vec.priority_tier,
+                            "evidence_status": vec.evidence_status,
+                            "scheduling_recommendation": vec.scheduling_recommendation,
+                            "treat_as_new_vehicle": vec.treat_as_new_vehicle,
+                            "evidence": evidence,
                             "prior_id": coldstart.selected_prior_id,
                             "shrinkage_alpha": coldstart.shrinkage_alpha,
                             "feature_values": dict(zip(vec.feature_names, vec.values)),
                             "max_single_batch_diff": pack.max_single_batch_diff,
+                            "policy_context": policy_context,
                         },
+                        evidence_status=vec.evidence_status,
                     )
                 )
 

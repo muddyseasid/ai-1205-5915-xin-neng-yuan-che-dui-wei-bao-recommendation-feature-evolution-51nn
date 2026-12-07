@@ -36,9 +36,45 @@
 | 10 | `prior_workorder_severity` | `min(1.0, sum(wo.severity for wo.created_ts <= cutoff_ts))` | `[0.0, 1.0]` |
 | 11 | `coldstart_workorder_rate` | 车队历史与分层先验收缩后的工单发生率 | `[0.0, 1.0]` |
 
-## 3. SQLite WAL 核心数据表
+## 3. 车辆登记名册与证据分级 (`registered_vehicles` / M8)
+
+### 3.1 登记名册条目 (`RegisteredVehicle`)
+
+| 字段名 | 类型 | 说明 |
+| --- | --- | --- |
+| `canonical_vehicle_id` | `str` | 登记的规范车辆标识；裸 VIN 自动与遥测侧 `vin:<VIN>` 规范键对齐 |
+| `fleet_id` | `str` | 所属车队 |
+| `registered_ts` | `int` | 登记/入网 Unix 秒级时间戳（别名 `onboarded_ts`） |
+| `vin` / `plate` | `str` | 可选展示标识，仅用于审计，不参与打分 |
+
+### 3.2 证据状态 (`VehicleEvidence.status`)
+
+证据分级严格以 `cutoff_ts` 为界：只有 `event_ts <= cutoff_ts` 的有效遥测才算历史证据，未来事件一律不计。
+
+| 状态 | 判定条件 | 当日排程建议 | 是否按新车 |
+| --- | --- | --- | --- |
+| `telemetry_active` | 已登记且回看窗内有有效遥测 | `feature_driven_scheduling` | 否 |
+| `reported_then_silent` | 截止前曾上报、但回看窗内无事件 | `priority_reconnect_and_inspect` | **否**（保留最后已知值，重连优先） |
+| `registered_never_reported` | 在名册内且截止前零历史遥测 | `coldstart_floor_inspection` | **是**（唯一可享冷启保底） |
+| `unregistered_telemetry` | 有遥测但名册无对应条目 | `quarantine_verify_registration`（不排程） | 否 |
+
+### 3.3 凭证策略上下文 (`receipt.payload.policy_context`)
+
+回看窗或先验权重调整后，维保得分随之变化，且每条凭证记录当次实际取值，可离线复核：
+
+| 字段 | 含义 |
+| --- | --- |
+| `cutoff_ts` / `window_start_ts` | 当次严格截止点与窗口起点 |
+| `lookback_seconds_used` / `lookback_seconds_requested` | 实际生效与请求的回看窗秒数 |
+| `min_samples_for_empirical` | 经验直采阈值 |
+| `selected_prior_id` / `selected_prior_strength_k` | 命中的先验规则与其实际权重 K |
+| `shrinkage_alpha` | 经验贝叶斯收缩系数 `n/(n+K)` |
+| `urgency_bias` / `urgency_weights` | 紧迫度打分的偏置与 12 维权重 |
+| `config_hash` / `view_version` | 激活视图指纹与版本 |
+
+## 4. SQLite WAL 核心数据表
 
 - `ev_view_versions`：存储每个 `(view_name, version_tag)` 的标度模式、分箱边界、`config_hash` 与当前修订号。
 - `ev_view_revision_head`：单行乐观锁头表，`BEGIN IMMEDIATE` 原子校验并递增 `current_revision`。
 - `ev_view_audit`：记录 `bootstrap`、`evolve`、`rollback` 历史变更与操作原因。
-- `ev_feature_receipts`：存储每个车辆特征包的血缘凭证，含 `config_hash`、`coldstart_tier`、`welford_count`、`leaked_future_count` 与向量摘要。
+- `ev_feature_receipts`：存储每个车辆特征包的血缘凭证，含 `config_hash`、`coldstart_tier`、`welford_count`、`leaked_future_count`、向量摘要，以及 `payload` 内的证据状态、排程建议与 `policy_context` 策略取值。

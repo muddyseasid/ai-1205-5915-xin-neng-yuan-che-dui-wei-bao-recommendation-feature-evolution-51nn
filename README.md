@@ -10,17 +10,19 @@
 - **跨代 SOH 特征视图兼容 (`soh_schema_adapter`)**：支持 `v1`（归一化分值 / 欧姆内阻 / 百分制快充）与 `v2`（百分制 SOH / 毫欧内阻 / 归一化快充 / 6 段离散分箱）双向标度换算，并校验视图 `config_hash`。
 - **在线 Welford 标准化与防未来穿越 (`fleet_zscore_reducer`)**：单趟增量归约规避大基数数值消去及零方差除零异常；严格按 `cutoff_ts` 截断遥测与工单，隔离未来标签泄露。
 - **新车队分层冷启兜底 (`new_fleet_coldstart`)**：按车队经验统计 -> 化学体系+气候带+工况队列先验 -> 化学体系+气候带先验 -> 全局先验进行经验贝叶斯收缩；强制校验先验生效区间 `[effective_from, effective_to)` 冲突，并随视图 `config_hash` 变更自动失效缓存。
-- **维保特征向量拼批等价 (`service_vector_assembler`)**：组装 12 维维保推荐特征向量与紧迫度评分，确保 `batch=1` 与 `batch=N` 数值差异 `< 1e-6`。
+- **车辆证据台账与首日排程分级 (`vehicle_evidence_ledger`)**：以 `cutoff_ts` 为严格证据边界，区分四态——活跃 (`telemetry_active`)、上报后失联 (`reported_then_silent`)、登记且从未上报 (`registered_never_reported`)、未登记遥测 (`unregistered_telemetry`)。仅「登记且零历史遥测」车享冷启保底；失联车复用最后已知值且绝不按新车排；未登记车隔离回传。结果顺序无关、确定性输出。
+- **单车/全队共基线一致 (`service_vector_assembler`)**：组装 12 维维保特征向量与紧迫度评分，`batch=1` 与 `batch=N` 数值差异 `< 1e-6`；新增单车在线查询端点与全队打包复用同一 Welford 快照、冷启估计与视图绑定，同一截止点紧迫度得分逐位相等。
+- **策略取值入凭证 (`ev_feature_receipt`)**：每条凭证记录证据状态、排程建议与 `policy_context`（实际回看窗、先验权重 K、收缩 alpha、紧迫度权重/偏置），回看窗或先验权重改变时得分随之变化且可凭凭证复核实际取值。
 - **SQLite WAL 乐观锁视图演进 (`ev_view_version_db`)**：基于 `BEGIN IMMEDIATE` 事务与 `revision` 乐观锁执行视图演进与回滚，成功后向适配、冷启、凭证模块广播最新 `config_hash`。
 - **特征血缘凭证与原子导出 (`ev_feature_receipt`)**：记录冷启路径、Welford 样本数、截断未来工单数及向量摘要，支持 `tempfile + os.replace` 原子 JSON 快照导出。
 
 ## 目录结构
 
 - `src/ev_maint_feats/core/`：SQLite WAL 基础设施与原子文件导出工具
-- `src/ev_maint_feats/`：7 个物理隔离的功能子包及 `cli.py`、`server.py`
+- `src/ev_maint_feats/`：8 个物理隔离的功能子包及 `cli.py`、`server.py`
 - `configs/`：视图默认参数与冷启/截断策略配置
-- `sample_data/`：真实车队 BMS 遥测、冷启先验表与脏数据边界样本
-- `tests/`：7 个独立模块单元测试与端到端集成测试
+- `sample_data/`：真实车队 BMS 遥测、车辆登记名册、冷启先验表与脏数据边界样本
+- `tests/`：8 个独立模块单元测试与端到端集成测试
 
 ## 快速运行
 
@@ -42,10 +44,11 @@ PYTHONPATH=src PORT=8000 EV_DB_PATH=./var/ev_maint_feats.db python3 -m ev_maint_
 
 - `GET /healthz`：健康检查与当前激活视图摘要
 - `GET /routes`：列出可用接口与路径说明
-- `POST /api/v1/ev/features/pack`：执行车队特征打包、冷启兜底与血缘凭证写入
+- `POST /api/v1/ev/features/pack`：执行车队特征打包、证据分级、冷启兜底与血缘凭证写入
+- `POST /api/v1/ev/features/vehicle`：单车在线查询，与全队打包共用同一截止点车队基线，得分逐位一致
 - `POST /api/v1/ev/view/evolve`：乐观锁演进维保视图版本并广播 `config_hash`
 - `POST /api/v1/ev/view/rollback`：回滚视图至指定历史版本并触发关联缓存失效
-- `GET /api/v1/ev/receipts/recent`：查询最近的特征包血缘凭证与冷启审计记录
+- `GET /api/v1/ev/receipts/recent`：查询最近的特征包血缘凭证（含证据状态与策略上下文）与冷启审计记录
 
 ## Docker Compose 部署
 

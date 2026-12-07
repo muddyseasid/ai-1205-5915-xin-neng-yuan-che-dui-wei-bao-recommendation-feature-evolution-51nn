@@ -26,15 +26,18 @@ from ev_maint_feats.new_fleet_coldstart import (
     PriorIntervalConflictError,
 )
 from ev_maint_feats.service_vector_assembler import VectorAssemblerService
+from ev_maint_feats.service_vector_assembler.vector_assembler import URGENCY_BIAS, URGENCY_WEIGHTS
 from ev_maint_feats.soh_schema_adapter import (
     ConfigHashMismatchError,
     SohSchemaAdapterService,
 )
+from ev_maint_feats.vehicle_evidence_ledger import VehicleEvidenceLedgerService
 
 ROUTES_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Liveness probe and active view config_hash"},
     {"method": "GET", "path": "/routes", "summary": "Registered HTTP API routes"},
-    {"method": "POST", "path": "/api/v1/ev/features/pack", "summary": "Normalize, adapt, reduce, coldstart-blend, assemble, and persist receipts"},
+    {"method": "POST", "path": "/api/v1/ev/features/pack", "summary": "Normalize, adapt, reduce, evidence-grade, coldstart-blend, assemble, and persist receipts"},
+    {"method": "POST", "path": "/api/v1/ev/features/vehicle", "summary": "Single-vehicle lookup sharing the exact fleet baseline of the pack at one cutoff"},
     {"method": "POST", "path": "/api/v1/ev/view/evolve", "summary": "Optimistic-lock view schema evolution and config_hash broadcast"},
     {"method": "POST", "path": "/api/v1/ev/view/rollback", "summary": "Optimistic-lock view rollback and cache invalidation"},
     {"method": "GET", "path": "/api/v1/ev/receipts/recent", "summary": "Query recent feature pack lineage receipts"},
@@ -74,6 +77,7 @@ class EvMaintPipelineEngine:
             min_samples_for_empirical=min_samples_for_empirical,
         )
         self.assembler = VectorAssemblerService()
+        self.evidence_ledger = VehicleEvidenceLedgerService()
         self.receipts = FeatureReceiptService(self.db)
 
         # Register 3 downstream observers for config_hash propagation
@@ -105,8 +109,8 @@ class EvMaintPipelineEngine:
             min_samples_for_empirical=min_samples,
         )
 
-    def pack_features(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Run full M1 -> M2 -> M3 -> M4 -> M5 -> M7 feature packing pipeline for a fleet."""
+    def _build_baseline(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Run M1..M4 + M8 and return the shared fleet baseline reused by pack and single lookup."""
         fleet_id = str(payload.get("fleet_id") or "FLT-SZ-RIDE-01").strip()
         cutoff_ts = int(payload.get("cutoff_ts") or 1764892800)
         raw_events = payload.get("telemetry_events") or []
@@ -115,7 +119,8 @@ class EvMaintPipelineEngine:
         fleet_profiles = payload.get("fleet_profiles") or {}
         fleet_profile = payload.get("fleet_profile") or fleet_profiles.get(fleet_id) or {}
         expected_hash = payload.get("expected_config_hash")
-        receipt_out = payload.get("receipt_export_path")
+        registered_roster = payload.get("registered_vehicles") or payload.get("vehicle_roster") or []
+        lookback_seconds = payload.get("lookback_seconds")
 
         norm_batch = self.normalizer.normalize_batch(raw_events, alias_links=alias_links)
         adapted_batch = self.soh_adapter.adapt_events(
@@ -128,15 +133,78 @@ class EvMaintPipelineEngine:
             cutoff_ts=cutoff_ts,
             workorders=work_orders,
             alias_map=norm_batch.canonical_alias_map,
+            lookback_seconds=lookback_seconds,
         )
         coldstart_est = self.coldstart.estimate_fleet_baseline(snapshot, profile=fleet_profile)
+
+        evidence_ledger = self.evidence_ledger.build_ledger(
+            fleet_id=fleet_id,
+            adapted_records=adapted_batch.records,
+            registered_vehicles=registered_roster,
+            cutoff_ts=cutoff_ts,
+            window_start_ts=snapshot.window_start_ts,
+            alias_map=norm_batch.canonical_alias_map,
+        )
+
+        # Concrete strategy values in force at this cutoff; changing the lookback window or prior
+        # weights changes these numbers, and they are embedded verbatim into every receipt.
+        policy_context = {
+            "cutoff_ts": cutoff_ts,
+            "window_start_ts": snapshot.window_start_ts,
+            "lookback_seconds_used": snapshot.cutoff_ts - snapshot.window_start_ts,
+            "lookback_seconds_requested": lookback_seconds,
+            "min_samples_for_empirical": self.coldstart.min_samples_for_empirical,
+            "selected_prior_id": coldstart_est.selected_prior_id,
+            "selected_prior_strength_k": coldstart_est.selected_prior_strength,
+            "shrinkage_alpha": coldstart_est.shrinkage_alpha,
+            "urgency_bias": URGENCY_BIAS,
+            "urgency_weights": list(URGENCY_WEIGHTS),
+            "config_hash": self.view_service.get_active_binding().config_hash,
+            "view_version": self.view_service.get_active_binding().version_tag,
+        }
+
+        return {
+            "fleet_id": fleet_id,
+            "cutoff_ts": cutoff_ts,
+            "norm_batch": norm_batch,
+            "adapted_batch": adapted_batch,
+            "snapshot": snapshot,
+            "coldstart_est": coldstart_est,
+            "evidence_ledger": evidence_ledger,
+            "policy_context": policy_context,
+            "binding": self.view_service.get_active_binding(),
+        }
+
+    def pack_features(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Run full M1 -> M2 -> M3 -> M8 -> M4 -> M5 -> M7 feature packing pipeline for a fleet."""
+        receipt_out = payload.get("receipt_export_path")
+        base = self._build_baseline(payload)
+        fleet_id = base["fleet_id"]
+        cutoff_ts = base["cutoff_ts"]
+        norm_batch = base["norm_batch"]
+        adapted_batch = base["adapted_batch"]
+        snapshot = base["snapshot"]
+        coldstart_est = base["coldstart_est"]
+        evidence_ledger = base["evidence_ledger"]
+        policy_context = base["policy_context"]
+        binding = base["binding"]
+
         pack = self.assembler.assemble_fleet_pack(
             adapted_records=adapted_batch.records,
             fleet_snapshot=snapshot,
             coldstart_estimate=coldstart_est,
-            view_binding=self.view_service.get_active_binding(),
+            view_binding=binding,
+            evidence_ledger=evidence_ledger,
         )
-        stored_receipts = self.receipts.record_feature_pack(pack, snapshot, coldstart_est)
+
+        evidence_by_vehicle = {v.canonical_vehicle_id: v.to_dict() for v in evidence_ledger.vehicles}
+        stored_receipts = self.receipts.record_feature_pack(
+            pack,
+            snapshot,
+            coldstart_est,
+            policy_context=policy_context,
+            evidence_by_vehicle=evidence_by_vehicle,
+        )
 
         export_info = None
         if receipt_out:
@@ -146,6 +214,11 @@ class EvMaintPipelineEngine:
                 "receipt_count": exp.receipt_count,
                 "snapshot_sha256": exp.snapshot_sha256,
             }
+
+        scheduling_advice = [
+            self.evidence_ledger.scheduling_advice(v) | {"vehicle_id": v.canonical_vehicle_id}
+            for v in evidence_ledger.vehicles
+        ]
 
         return {
             "fleet_id": fleet_id,
@@ -163,27 +236,43 @@ class EvMaintPipelineEngine:
                 "rescaled_count": adapted_batch.rescaled_count,
             },
             "window_guard": {
+                "window_start_ts": snapshot.window_start_ts,
+                "lookback_seconds_used": policy_context["lookback_seconds_used"],
                 "included_events": snapshot.included_event_count,
                 "leaked_future_events": snapshot.leaked_future_events,
+                "stale_expired_events": snapshot.stale_expired_events,
                 "included_workorders": snapshot.included_workorders,
                 "leaked_future_workorders": snapshot.leaked_future_workorders,
+            },
+            "evidence_ledger": {
+                "summary": evidence_ledger.summary(),
+                "unregistered_vehicle_ids": list(evidence_ledger.unregistered_vehicle_ids),
+                "vehicles": [v.to_dict() for v in evidence_ledger.vehicles],
+                "scheduling_advice": scheduling_advice,
             },
             "coldstart": {
                 "fallback_used": coldstart_est.coldstart_fallback_used,
                 "selected_tier": coldstart_est.selected_tier,
                 "selected_prior_id": coldstart_est.selected_prior_id,
                 "shrinkage_alpha": coldstart_est.shrinkage_alpha,
+                "prior_strength_k": coldstart_est.selected_prior_strength,
                 "blended_soh_pct": coldstart_est.blended_soh_pct,
                 "cache_hit": coldstart_est.cache_hit,
             },
+            "policy_context": policy_context,
             "feature_pack": {
                 "batch_size": pack.batch_size,
                 "max_single_batch_diff": pack.max_single_batch_diff,
+                "evidence_summary": pack.evidence_summary,
+                "unregistered_vehicle_ids": list(pack.unregistered_vehicle_ids),
                 "vectors": [
                     {
                         "vehicle_id": vec.canonical_vehicle_id,
                         "urgency_score": vec.urgency_score,
                         "priority_tier": vec.priority_tier,
+                        "evidence_status": vec.evidence_status,
+                        "scheduling_recommendation": vec.scheduling_recommendation,
+                        "treat_as_new_vehicle": vec.treat_as_new_vehicle,
                         "vector_digest": vec.vector_digest,
                         "values": list(vec.values),
                     }
@@ -192,6 +281,70 @@ class EvMaintPipelineEngine:
             },
             "receipt_ids": [r.receipt_id for r in stored_receipts],
             "receipt_export": export_info,
+        }
+
+    def lookup_vehicle(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Single-vehicle online lookup reusing the identical fleet baseline of a full pack.
+
+        Both paths call the same ``_build_baseline`` (same cutoff, window, Welford snapshot, and
+        cold-start estimate), then assemble one vector. The returned urgency score is therefore
+        bit-identical to the matching coordinate in the fleet-wide pack.
+        """
+        vehicle_id = str(payload.get("vehicle_id") or "").strip()
+        if not vehicle_id:
+            raise ValueError("vehicle_id is required for single-vehicle lookup")
+        base = self._build_baseline(payload)
+        evidence_ledger = base["evidence_ledger"]
+        # Resolve any alias to the canonical vehicle id before lookup.
+        canonical = vehicle_id
+        norm = base["norm_batch"]
+        for key in (f"vin:{vehicle_id.upper()}", vehicle_id.upper(), vehicle_id):
+            if key in norm.canonical_alias_map:
+                canonical = norm.canonical_alias_map[key]
+                break
+
+        evidence = evidence_ledger.get(canonical)
+        if evidence is None:
+            return {
+                "fleet_id": base["fleet_id"],
+                "vehicle_id": canonical,
+                "found": False,
+                "reason": "vehicle_not_in_roster_or_telemetry",
+            }
+
+        vec = self.assembler.assemble_one_vehicle(
+            canonical_vehicle_id=canonical,
+            evidence_ledger=evidence_ledger,
+            adapted_records=base["adapted_batch"].records,
+            fleet_snapshot=base["snapshot"],
+            coldstart_estimate=base["coldstart_est"],
+            view_binding=base["binding"],
+        )
+        if vec is None:
+            return {
+                "fleet_id": base["fleet_id"],
+                "vehicle_id": canonical,
+                "found": False,
+                "evidence_status": evidence.status,
+                "reason": "unregistered_telemetry_quarantined",
+            }
+
+        return {
+            "fleet_id": base["fleet_id"],
+            "cutoff_ts": base["cutoff_ts"],
+            "found": True,
+            "vehicle_id": canonical,
+            "evidence": evidence.to_dict(),
+            "scheduling_advice": self.evidence_ledger.scheduling_advice(evidence),
+            "config_hash": vec.config_hash,
+            "urgency_score": vec.urgency_score,
+            "priority_tier": vec.priority_tier,
+            "evidence_status": vec.evidence_status,
+            "scheduling_recommendation": vec.scheduling_recommendation,
+            "treat_as_new_vehicle": vec.treat_as_new_vehicle,
+            "vector_digest": vec.vector_digest,
+            "values": list(vec.values),
+            "policy_context": base["policy_context"],
         }
 
     def evolve_view(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -308,6 +461,9 @@ def make_http_handler(engine: EvMaintPipelineEngine) -> type[BaseHTTPRequestHand
                 body = self._read_json_body()
                 if path == "/api/v1/ev/features/pack":
                     self._send_json(HTTPStatus.OK, engine.pack_features(body))
+                    return
+                if path == "/api/v1/ev/features/vehicle":
+                    self._send_json(HTTPStatus.OK, engine.lookup_vehicle(body))
                     return
                 if path == "/api/v1/ev/view/evolve":
                     self._send_json(HTTPStatus.OK, engine.evolve_view(body))

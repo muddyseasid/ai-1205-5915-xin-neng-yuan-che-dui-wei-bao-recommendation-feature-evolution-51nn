@@ -109,6 +109,10 @@ class VehicleZScoreProfile:
     prior_workorder_count: int
     prior_workorder_severity_sum: float
     zero_variance_fields: tuple[str, ...] = field(default_factory=tuple)
+    # True when the vehicle has >=1 event inside the active lookback window. A False profile
+    # describes a previously-reporting vehicle that has gone silent but still holds last-known
+    # evidence; it is never a brand-new vehicle and its stale events never enter Welford stats.
+    in_window: bool = True
 
 
 @dataclass(frozen=True)

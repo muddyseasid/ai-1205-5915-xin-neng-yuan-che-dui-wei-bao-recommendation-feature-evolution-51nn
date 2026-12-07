@@ -132,6 +132,7 @@ class NewFleetColdStartService:
                 blended_daily_mileage_km=cached.blended_daily_mileage_km,
                 blended_workorder_rate=cached.blended_workorder_rate,
                 cache_hit=True,
+                selected_prior_strength=cached.selected_prior_strength,
             )
 
         n = fleet_snapshot.included_event_count
@@ -160,6 +161,7 @@ class NewFleetColdStartService:
                 blended_daily_mileage_km=round(fleet_snapshot.metrics["daily_mileage_km"].mean, 6),
                 blended_workorder_rate=round(fleet_snapshot.prior_workorder_rate, 6),
                 cache_hit=False,
+                selected_prior_strength=float(prior_rule.prior_strength),
             )
         else:
             alpha = round(n / (n + prior_rule.prior_strength), 6) if n > 0 else 0.0
@@ -186,6 +188,7 @@ class NewFleetColdStartService:
                 blended_daily_mileage_km=shrink_blend(emp_mile, p_mile, n, prior_rule.prior_strength),
                 blended_workorder_rate=shrink_blend(emp_wo, p_wo, n, prior_rule.prior_strength),
                 cache_hit=False,
+                selected_prior_strength=float(prior_rule.prior_strength),
             )
 
         self._prior_cache[cache_key] = est

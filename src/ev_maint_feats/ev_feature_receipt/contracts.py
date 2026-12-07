@@ -23,6 +23,8 @@ class ReceiptRecord:
     vector_digest: str
     created_at: str
     payload: dict[str, Any]
+    # M8 evidence classification (defaults keep pre-M8 ledger writes valid).
+    evidence_status: str = "telemetry_active"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -33,6 +35,7 @@ class ReceiptRecord:
             "config_hash": self.config_hash,
             "coldstart_fallback_used": self.coldstart_fallback_used,
             "coldstart_tier": self.coldstart_tier,
+            "evidence_status": self.evidence_status,
             "welford_count": self.welford_count,
             "leaked_future_count": self.leaked_future_count,
             "urgency_score": self.urgency_score,

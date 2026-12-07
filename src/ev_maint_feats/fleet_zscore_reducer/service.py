@@ -69,6 +69,11 @@ class FleetZScoreReducerService:
         kept_records, leaked_events, expired_events = partition_events_by_window(
             fleet_records, cutoff_ts=cutoff_ts, lookback_seconds=resolved_lookback
         )
+        # Records at/before cutoff but older than the lookback window. They never enter Welford
+        # stats, yet prove a vehicle *did* report historically (a silent, not a new, vehicle).
+        stale_records = [
+            r for r in fleet_records if r.event_ts <= cutoff_ts and r.event_ts < window_start
+        ]
 
         coerced_wo = [wo for wo in self._coerce_workorders(workorders) if wo.fleet_id == fleet_id]
         kept_wo, leaked_wo = partition_workorders_by_window(
@@ -144,6 +149,50 @@ class FleetZScoreReducerService:
                     prior_workorder_count=len(v_wos),
                     prior_workorder_severity_sum=round(sum(w.severity for w in v_wos), 6),
                     zero_variance_fields=tuple(guarded_fields),
+                    in_window=True,
+                )
+            )
+
+        # Silent vehicles: historical evidence exists at/before cutoff but no event falls inside
+        # the lookback window. Keep their last-known record as an out-of-window profile so the
+        # assembler can issue a reconnect-and-inspect recommendation instead of treating them new.
+        in_window_ids = set(by_vehicle)
+        stale_by_vehicle: dict[str, list[AdaptedSohRecord]] = {}
+        for rec in stale_records:
+            if rec.canonical_vehicle_id in in_window_ids:
+                continue  # already active in-window; stale history is redundant
+            stale_by_vehicle.setdefault(rec.canonical_vehicle_id, []).append(rec)
+
+        for vid in sorted(stale_by_vehicle):
+            v_records = stale_by_vehicle[vid]
+            v_records.sort(key=lambda r: (r.event_ts, r.seq_id))
+            latest = v_records[-1]
+            v_wos = wo_by_vehicle.get(vid, [])
+            z_soh, _ = safe_zscore(latest.soh_pct_canonical, metric_stats["soh_pct"])
+            z_dcir, _ = safe_zscore(latest.dcir_mohm_canonical, metric_stats["dcir_mohm"])
+            z_fc, _ = safe_zscore(latest.fast_charge_ratio_canonical, metric_stats["fast_charge_ratio"])
+            z_temp, _ = safe_zscore(latest.cell_temp_delta_c, metric_stats["cell_temp_delta_c"])
+            z_mile, _ = safe_zscore(latest.daily_mileage_km, metric_stats["daily_mileage_km"])
+            profiles.append(
+                VehicleZScoreProfile(
+                    canonical_vehicle_id=vid,
+                    fleet_id=fleet_id,
+                    latest_event_ts=latest.event_ts,
+                    sample_count=len(v_records),
+                    soh_pct=latest.soh_pct_canonical,
+                    dcir_mohm=latest.dcir_mohm_canonical,
+                    fast_charge_ratio=latest.fast_charge_ratio_canonical,
+                    cell_temp_delta_c=latest.cell_temp_delta_c,
+                    daily_mileage_km=latest.daily_mileage_km,
+                    soh_zscore=z_soh,
+                    dcir_zscore=z_dcir,
+                    fast_charge_zscore=z_fc,
+                    temp_delta_zscore=z_temp,
+                    mileage_zscore=z_mile,
+                    prior_workorder_count=len(v_wos),
+                    prior_workorder_severity_sum=round(sum(w.severity for w in v_wos), 6),
+                    zero_variance_fields=(),
+                    in_window=False,
                 )
             )
 

@@ -34,6 +34,7 @@ def build_receipt_id(
 
 
 def _row_to_receipt(row: Any) -> ReceiptRecord:
+    payload = json.loads(str(row["payload_json"]))
     return ReceiptRecord(
         receipt_id=str(row["receipt_id"]),
         fleet_id=str(row["fleet_id"]),
@@ -47,7 +48,8 @@ def _row_to_receipt(row: Any) -> ReceiptRecord:
         urgency_score=float(row["urgency_score"]),
         vector_digest=str(row["vector_digest"]),
         created_at=str(row["created_at"]),
-        payload=json.loads(str(row["payload_json"])),
+        payload=payload,
+        evidence_status=str(payload.get("evidence_status") or "telemetry_active"),
     )
 
 

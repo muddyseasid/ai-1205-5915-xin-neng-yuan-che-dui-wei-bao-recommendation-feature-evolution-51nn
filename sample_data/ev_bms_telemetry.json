@@ -160,6 +160,42 @@
       "odometer_km": 115900.0,
       "daily_mileage_km": 310.0,
       "ambient_temp_c": 28.0
+    },
+    {
+      "seq_id": "EVT-2001-STALE",
+      "fleet_id": "FLT-SZ-RIDE-01",
+      "vin": "LSILENT00000000001",
+      "plate": "苏A-S0001",
+      "pack_sn": "CATL-OLD-01",
+      "source_vendor": "CATL-G3",
+      "event_ts": 1757106800,
+      "schema_version": "v2",
+      "soh_raw": 86.0,
+      "dcir_raw": 40.2,
+      "fast_charge_raw": 0.45,
+      "cell_temp_delta_c": 6.1,
+      "cell_imbalance_mv": 22.0,
+      "odometer_km": 130000.0,
+      "daily_mileage_km": 210.0,
+      "ambient_temp_c": 24.0
+    },
+    {
+      "seq_id": "EVT-2002-UNREG",
+      "fleet_id": "FLT-SZ-RIDE-01",
+      "vin": "LUNREGISTERED9999",
+      "plate": "浙A-X9999",
+      "pack_sn": "BYD-UNREG-01",
+      "source_vendor": "BYD-BMS",
+      "event_ts": 1764887800,
+      "schema_version": "v2",
+      "soh_raw": 90.5,
+      "dcir_raw": 33.0,
+      "fast_charge_raw": 0.36,
+      "cell_temp_delta_c": 4.0,
+      "cell_imbalance_mv": 10.0,
+      "odometer_km": 40000.0,
+      "daily_mileage_km": 150.0,
+      "ambient_temp_c": 20.0
     }
   ],
   "work_orders": [
@@ -178,6 +214,50 @@
       "created_ts": 1765152000,
       "fault_code": "THERMAL_COOLANT_REPLACE",
       "severity": 0.95
+    }
+  ],
+  "registered_vehicles": [
+    {
+      "canonical_vehicle_id": "LNBSCU3H2NT104821",
+      "fleet_id": "FLT-SZ-RIDE-01",
+      "registered_ts": 1700000000,
+      "plate": "粤B-D81920"
+    },
+    {
+      "canonical_vehicle_id": "LGXCE4CB4P0291734",
+      "fleet_id": "FLT-SZ-RIDE-01",
+      "registered_ts": 1700000000,
+      "plate": "沪A-F55109"
+    },
+    {
+      "canonical_vehicle_id": "LSGKE52H9RW017382",
+      "fleet_id": "FLT-SZ-RIDE-01",
+      "registered_ts": 1700000000,
+      "plate": "京A-D30917"
+    },
+    {
+      "canonical_vehicle_id": "LSILENT00000000001",
+      "fleet_id": "FLT-SZ-RIDE-01",
+      "registered_ts": 1690000000,
+      "plate": "苏A-S0001"
+    },
+    {
+      "canonical_vehicle_id": "LNEWVIN00000000001",
+      "fleet_id": "FLT-SZ-RIDE-01",
+      "registered_ts": 1764889200,
+      "plate": "粤B-NEW01"
+    },
+    {
+      "canonical_vehicle_id": "LVVDB21B8SC082419",
+      "fleet_id": "FLT-CD-LOGISTICS-NEW",
+      "registered_ts": 1764288000,
+      "plate": "川A-D77261"
+    },
+    {
+      "canonical_vehicle_id": "LNEWVIN00000000002",
+      "fleet_id": "FLT-CD-LOGISTICS-NEW",
+      "registered_ts": 1764891000,
+      "plate": "川A-NEW02"
     }
   ]
 }
